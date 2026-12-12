@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   chains:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # 25m coordination wait + up to 25m browser install + a 30m collection
     # budget, with room for setup and a retry dispatch.
     timeout-minutes: 100

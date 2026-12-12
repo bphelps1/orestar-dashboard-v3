@@ -772,7 +772,8 @@ def assign_incremental(conn=None) -> None:
                           t.contributor_payee_committee_id, 'Political Committee'
                    from transactions t
                    where t.donor_id like 'c%'
-                     and not exists (select 1 from donors d where d.donor_id = t.donor_id)""")
+                     and not exists (select 1 from donors d where d.donor_id = t.donor_id)
+                   on conflict (donor_id) do nothing""")     # one id, two spellings
     cur.execute("""select distinct contributor_payee, coalesce(addr_line1,''), coalesce(zip,'')
                    from transactions
                    where donor_id is null and contributor_payee <> ''""")

@@ -45,7 +45,7 @@ concurrency:
 
 jobs:
   survey:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # 30m coordination wait + up to 25m browser install + the collector's
     # 70m self-deadline, with room to persist and dispatch the next slice.
     timeout-minutes: 180

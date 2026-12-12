@@ -132,7 +132,7 @@ jobs:
   backfill:
     needs: elect_retry
     if: needs.elect_retry.outputs.proceed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}

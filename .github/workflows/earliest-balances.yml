@@ -129,7 +129,7 @@ jobs:
   scrape:
     needs: elect_retry
     if: needs.elect_retry.outputs.proceed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Worst case is a 45-minute exclusive-access wait, 25-minute browser
     # install, a retry child's 20-minute quiet cooldown, and the scraper's
     # 150-minute soft deadline. Keep enough margin for setup, aggregation, and

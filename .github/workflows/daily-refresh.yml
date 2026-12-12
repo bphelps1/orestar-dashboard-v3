@@ -5,6 +5,20 @@ on:
     # 15:00 UTC = 8:00 AM PST (UTC-7 in summer / UTC-8 in winter)
     - cron: "0 15 * * *"
   workflow_dispatch:  # allow manual trigger from GitHub UI
+    inputs:
+      refetch_from:
+        description: >
+          Optional repair: also re-read every filing from this filed date
+          (YYYY-MM-DD), even where the fetch log says it is done. Two weeks at
+          most: ORESTAR blocks a run after 25 searches.
+        required: false
+        default: ""
+        type: string
+      refetch_to:
+        description: "Last filed date to re-read (blank = the same day)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -17,10 +31,10 @@ concurrency:
 jobs:
   refresh:
     if: github.event_name == 'workflow_dispatch' || vars.PIPELINE_SCHEDULES_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Includes a possible 45-minute exclusive-access wait plus browser install,
     # collection, aggregation, and final state publication.
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -47,7 +61,11 @@ jobs:
         if: steps.orestar_wait.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/dispatch_retry.sh daily-refresh.yml --ref "${{ github.ref_name }}"
+          REFETCH_FROM: ${{ inputs.refetch_from }}
+          REFETCH_TO: ${{ inputs.refetch_to }}
+        run: |
+          bash scripts/dispatch_retry.sh daily-refresh.yml --ref "${{ github.ref_name }}" \
+            -f refetch_from="$REFETCH_FROM" -f refetch_to="$REFETCH_TO"
 
       - name: Refuse uncoordinated refresh
         if: steps.orestar_wait.outcome == 'failure'
@@ -89,12 +107,25 @@ jobs:
       - name: Check for split-window gaps and repair
         run: python scraper/fetch.py --mode=check-gaps
 
-      - name: Fetch last 14 days from ORESTAR
+      - name: Re-read a filed-date range on request
+        id: refetch
+        if: inputs.refetch_from != ''
+        # A re-read that stops early must not cost the day its ordinary fetch.
+        # The last step of this job reports it.
+        continue-on-error: true
+        env:
+          REFETCH_FROM: ${{ inputs.refetch_from }}
+          REFETCH_TO: ${{ inputs.refetch_to || inputs.refetch_from }}
+        run: |
+          xvfb-run --auto-servernum python scraper/fetch.py --mode=refetch \
+            --start-date="$REFETCH_FROM" --end-date="$REFETCH_TO"
+
+      - name: Fetch last 14 days from ORESTAR (further back after an outage)
         run: xvfb-run --auto-servernum python scraper/fetch.py --mode=incremental --days=14
 
       # ORESTAR edits lumped "Miscellaneous ... $100 and under" rows in place,
-      # keeping their Tran ID and filed date, and a filed-date window is never
-      # fetched twice. Re-read the last eight weeks of those rows (about ten
+      # keeping their Tran ID and filed date, and a finished filed-date window
+      # is not fetched again. Re-read the last eight weeks of those rows (about ten
       # searches) so edits reach the merge, which keeps the newest copy. Not
       # worth failing the refresh over: tomorrow's run re-reads the same span.
       - name: Re-read recent lumped Miscellaneous rows
@@ -103,9 +134,11 @@ jobs:
 
       - name: Process and aggregate data (also syncs to Supabase)
         id: process
-        # 19-37 minutes over 18 runs (2026-09-08..22). A backend that dies
-        # under the pooler never errors, so this is what ends the step.
-        timeout-minutes: 75
+        # 19-37 minutes over 18 runs (2026-09-08..22), plus up to a quarter of
+        # a second for each donor name not seen before: a run catching up after
+        # an outage can bring 8,000. A backend that dies under the pooler never
+        # errors, so this is what ends the step.
+        timeout-minutes: 120
         run: python scraper/process.py
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
@@ -135,3 +168,9 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SUPABASE_STORAGE_BUCKET: exports
+
+      - name: Report an unfinished re-read
+        if: ${{ !cancelled() && steps.refetch.outcome == 'failure' }}
+        run: |
+          echo "::error::The requested filed dates were not all read again. The step 'Re-read a filed-date range on request' says why. Both dates must be YYYY-MM-DD and in order; if ORESTAR blocked the run, ask for a shorter range."
+          exit 1

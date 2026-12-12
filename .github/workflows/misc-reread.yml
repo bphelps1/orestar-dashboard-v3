@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   reread:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # 25m coordination wait + up to 25m browser install + a fetch that stops
     # itself at its 150-minute budget (or on rate-limiting), then merge and
     # publication. The job timeout is only a backstop: a job killed by it never
