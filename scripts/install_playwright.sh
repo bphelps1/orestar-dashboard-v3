@@ -40,7 +40,7 @@ fi
 # Two ways to install, cheapest first.
 #
 # `--with-deps` runs a full apt-get update + install on EVERY run, to add system
-# libraries that ubuntu-latest already ships. That apt cycle — not the browser
+# libraries that the runner image already ships. That apt cycle — not the browser
 # download — is what has broken this pipeline four times in three days, most
 # recently by exceeding 420 seconds on three consecutive attempts. The browser
 # download itself has never been the slow part.
@@ -70,14 +70,25 @@ with sync_playwright() as p:
 SMOKE
 }
 
+INSTALL_LOG="$(mktemp)"
+trap 'rm -f "$INSTALL_LOG"' EXIT
+
 run_install() {
-  # 1. Browser only — no apt.
-  if _cap python -m playwright install chromium; then
+  # 1. Browser only — no apt. tee is safe on this path but not on --with-deps:
+  # timeout(1) cannot signal a root apt-get, which would hold the pipe open.
+  if _cap python -m playwright install chromium 2>&1 | tee "$INSTALL_LOG"; then
     if browser_launches; then
       echo "Browser installed and launches; system deps already present (no apt needed)."
       return 0
     fi
     echo "Browser installed but will not launch — falling back to --with-deps."
+  elif grep -q "does not support chromium on" "$INSTALL_LOG"; then
+    # Playwright looks the OS up in a table inside the installed package, before
+    # any download, so no retry can change the answer. ubuntu-latest became
+    # 26.04 on 2026-11-06, which the pinned version has no browser for, and
+    # every scraper died here for five weeks under "re-run the workflow" advice.
+    echo "::error::$(grep -m1 -o "Playwright does not support chromium on .*" "$INSTALL_LOG"). Re-running will not help: set runs-on to an Ubuntu image this Playwright supports, or upgrade playwright in scraper/requirements.txt."
+    exit 1
   else
     echo "Browser-only install failed — falling back to --with-deps."
   fi
@@ -131,5 +142,5 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
   fi
 done
 
-echo "::error::Playwright install failed after ${ATTEMPTS} attempts. This is upstream (CDN block, outage, or a wedged download), not the scraper — re-run the workflow."
+echo "::error::Playwright install failed after ${ATTEMPTS} attempts; the errors are in the log above. Re-run the workflow only if they are download errors or timeouts."
 exit 1

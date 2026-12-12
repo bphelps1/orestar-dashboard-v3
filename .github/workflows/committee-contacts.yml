@@ -31,7 +31,7 @@ concurrency:
 jobs:
   refresh:
     if: github.event_name == 'workflow_dispatch' || vars.PIPELINE_SCHEDULES_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
       SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}

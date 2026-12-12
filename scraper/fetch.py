@@ -6,7 +6,8 @@ Playwright with a real (headed) browser. In GitHub Actions, xvfb-run provides
 a virtual display so headed mode works without a physical screen.
 
 Usage:
-    python fetch.py --mode=incremental          # last 14 days (default)
+    python fetch.py --mode=incremental          # last 14 days, plus any days an outage missed
+    python fetch.py --mode=refetch --start-date=2026-09-29 --end-date=2026-09-29
     python fetch.py --mode=backfill             # 2017-01-01 to today
     python fetch.py --mode=backfill --start-year=2020
     python fetch.py --mode=test --days=7        # single week, verify connectivity
@@ -22,6 +23,7 @@ import re
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 from openpyxl import load_workbook
@@ -54,6 +56,21 @@ FETCHED_LOG_MISC = RAW_DIR.parent / "fetched_windows_misc.json"
 # Deletion records the merge has applied (process.DELETIONS_PATH). Read here
 # only to count them when deciding whether a window is already held.
 DELETIONS_LOG = RAW_DIR.parent / "orestar_deletions.json"
+
+# Filed dates are Oregon dates. The runner keeps UTC, where the evening of an
+# Oregon day is already the next one.
+OREGON_TZ = ZoneInfo("America/Los_Angeles")
+
+# How far back the daily run looks for filed dates no fetch ever covered. Its
+# fixed 14 days used to be the whole look-back, so an outage longer than that
+# lost filings for good: every run from 2026-11-06 to 2026-12-12 failed, and by
+# then the filings of 2026-11-05..27 were already out of reach. The log is
+# unbroken only from 2026-02-26, so looking much further back would find old
+# holes in it rather than an outage.
+CATCH_UP_DAYS = 120
+# Through this date the daily run also logged the current day, read while it was
+# still going. Such an entry does not show the day was ever read whole.
+SAME_DAY_LOGGED_THROUGH = date(2026, 11, 5)
 
 # ORESTAR edits lumped "Miscellaneous ... $100 and under" rows in place: the
 # Tran ID, status and filed date stay the same while the amount changes (Eli
@@ -734,6 +751,10 @@ def week_windows(start: date, end: date, days: int = 7):
         cur += timedelta(days=days)
 
 
+def oregon_today() -> date:
+    return datetime.now(OREGON_TZ).date()
+
+
 def _load_fetched(log_file: Path = FETCHED_LOG) -> set:
     """Load the set of already-fetched (tran_type, start, end) keys from disk."""
     if log_file.exists():
@@ -752,6 +773,26 @@ def _save_fetched(fetched: set, log_file: Path | None = FETCHED_LOG) -> None:
     log_file.parent.mkdir(parents=True, exist_ok=True)
     with open(log_file, "w") as f:
         json.dump(sorted([list(x) for x in fetched]), f, indent=2)
+
+
+def _first_uncovered_day(fetched: set, start: date, end: date) -> date | None:
+    """Oldest filed date in [start, end] some transaction type was never read for."""
+    covered: dict[str, set] = {t: set() for t in TRAN_TYPES}
+    for key in fetched:
+        if len(key) != 3:
+            continue                  # narrowed by amount or name: part of a day
+        tran_type, first, last = key[0], date.fromisoformat(key[1]), date.fromisoformat(key[2])
+        if first == last and last <= SAME_DAY_LOGGED_THROUGH:
+            continue
+        days = {first + timedelta(days=n) for n in range((last - first).days + 1)
+                if start <= first + timedelta(days=n) <= end}
+        for t in TRAN_TYPES if tran_type == "ALL" else [tran_type]:
+            covered[t] |= days
+    for n in range((end - start).days + 1):
+        day = start + timedelta(days=n)
+        if any(day not in days for days in covered.values()):
+            return day
+    return None
 
 
 _DEFAULT_LOG = object()
@@ -775,8 +816,11 @@ def _fetch_range(
     window_days: int = 7,
     log_file=_DEFAULT_LOG,
     deadline: float | None = None,
-) -> None:
+) -> int:
     """Fetch every window of [start, end], one request per transaction type.
+
+    Returns how many windows were left unread, by a failed download or an early
+    stop.
 
     ``payee_prefix`` restricts every request to contributors/payees starting
     with it (the lumped-row re-read). ``log_file=None`` re-fetches every
@@ -818,13 +862,20 @@ def _fetch_range(
     if log_file is _DEFAULT_LOG:
         log_file = FETCHED_LOG_TRN if date_field == "tran" else FETCHED_LOG
     fetched = _load_fetched(log_file) if log_file is not None else set()
+    # A filed date keeps gaining filings until it is over, so a window reaching
+    # today is fetched but not logged as done. Logging it cost 188 contributions
+    # filed 2026-09-29: the day was read and logged part-way through, and when
+    # its week overran the cap and split down to single days, that day was
+    # skipped as already fetched.
+    open_from = oregon_today() if log_file == FETCHED_LOG else None
     skipped = sum(1 for t in tasks if _task_key(t) in fetched)
     if skipped:
         log.info("Skipping %d already-fetched windows (recorded in %s)", skipped, log_file.name)
 
     with sync_playwright() as p:
-        browser, context, page = setup_browser(p)
+        browser, context, page = setup_browser_retrying(p)
         i = 0
+        failed = 0
         consecutive_restarts = 0
         while i < total:
             tran_type, w_start, w_end, amt_from, amt_to, payee_prefix = tasks[i]
@@ -864,6 +915,7 @@ def _fetch_range(
                 # silent one, and it gives the audit something to find.
                 span_days = (w_end - w_start).days
                 cap_hit = False
+                subs = []
                 if result is not None and result.exists():
                     row_count = _validate_download(result)
                     if row_count >= ORESTAR_ROW_CAP:
@@ -943,10 +995,15 @@ def _fetch_range(
                     # Only mark as fetched when a file was actually saved.
                     # download_week() returns None on failure (timeout, CSRF
                     # error, etc.) — leave those windows unfetched so the next
-                    # run retries them.
-                    fetched.add(key)
-                    _save_fetched(fetched, log_file)
+                    # run retries them. A capped day waits for its narrowed
+                    # parts, as a split window does for its halves: the run may
+                    # be blocked before it reaches them.
+                    if ((open_from is None or w_end < open_from)
+                            and all(_task_key(sub) in fetched for sub in subs)):
+                        fetched.add(key)
+                        _save_fetched(fetched, log_file)
                 else:
+                    failed += 1
                     log.warning(
                         "Download returned None for %s %s→%s — will retry next run",
                         tran_type, w_start, w_end,
@@ -971,12 +1028,22 @@ def _fetch_range(
                         i + 1, total,
                     )
                     break
-                browser, context, page = setup_browser(p)
+                try:
+                    browser, context, page = setup_browser_retrying(p)
+                except Exception as restart_exc:
+                    # Escaping here failed the step, and with it every window
+                    # this run had already read.
+                    log.warning(
+                        "ORESTAR would not load again at [%d/%d] (%s) — stopping fetch "
+                        "to preserve partial results.", i + 1, total, restart_exc,
+                    )
+                    break
                 # Don't increment i — retry the same window with the fresh session
         browser.close()
 
     _flush_record_counts()
     log.info("Fetch complete. Raw files in: %s", RAW_DIR)
+    return failed + total - i
 
 
 # Returned when ORESTAR's own count says the window is over the cap, so no
@@ -1970,10 +2037,31 @@ def count_misc_remaining(start_year: int = 2006, end_year: int | None = None) ->
 
 
 def run_incremental(days: int = 14) -> None:
-    today = date.today()
+    """Fetch the last ``days`` of filings, or further back after an outage.
+
+    ORESTAR blocks a runner after 25 searches and a week takes at least six, so
+    a long gap closes over several runs, each resuming where the last stopped.
+    """
+    today = oregon_today()
     start = today - timedelta(days=days)
+    fetched = _load_fetched(FETCHED_LOG)
+    gap = _first_uncovered_day(fetched, today - timedelta(days=CATCH_UP_DAYS),
+                               start - timedelta(days=1)) if fetched else None
+    if gap:
+        log.warning("No run has covered filings from %s — catching up from there.", gap)
+        start = gap
     log.info("Incremental mode: %s → %s", start, today)
     _fetch_range(start, today, date_field="filed")
+
+
+def run_refetch(start: date, end: date) -> None:
+    """Re-read every filing of [start, end], whatever the fetch log says is done."""
+    log.info("Refetch mode: %s → %s", start, end)
+    unread = _fetch_range(start, end, date_field="filed", log_file=None)
+    if unread:
+        # Nothing records a refetch's progress, so a partial one must not pass
+        # for a finished one.
+        raise SystemExit(f"{unread} windows were left unread; run the refetch again.")
 
 
 def run_backfill(start_year: int = 2017, end_year: int | None = None,
@@ -2007,6 +2095,9 @@ def count_remaining(start_year: int = 2017, end_year: int | None = None,
     # records one key per TYPE, so the keys it looked for were never written
     # and "remaining" stayed permanently above zero — an endless retrigger.
     windows = list(week_windows(start, end))
+    if date_field != "tran":
+        # _fetch_range never logs a filed-date window that reaches today.
+        windows = [w for w in windows if w[1] < oregon_today()]
     tasks = [(t, str(ws), str(we)) for ws, we in windows for t in TRAN_TYPES]
     log_file = FETCHED_LOG_TRN if date_field == "tran" else FETCHED_LOG
     fetched = _load_fetched(log_file)
@@ -2031,6 +2122,8 @@ def check_split_gaps(date_field: str = "filed") -> int:
 
     to_remove = set()
     for key in fetched:
+        if len(key) != 3:
+            continue                  # narrowed by amount or name, never by date
         tt, ws_str, we_str = key
         ws = date.fromisoformat(ws_str)
         we = date.fromisoformat(we_str)
@@ -2079,19 +2172,27 @@ def main() -> None:
     )
     parser.add_argument(
         "--mode",
-        choices=["incremental", "backfill", "test", "count-remaining", "check-gaps",
-                 "misc-recent", "misc-reread", "count-misc-remaining"],
+        choices=["incremental", "refetch", "backfill", "test", "count-remaining",
+                 "check-gaps", "misc-recent", "misc-reread", "count-misc-remaining"],
         default="incremental",
     )
     parser.add_argument("--days",        type=int,  default=14,   dest="days")
     parser.add_argument("--start-year",  type=int,  default=None, dest="start_year")
     parser.add_argument("--end-year",    type=int,  default=None, dest="end_year")
     parser.add_argument(
+        "--start-date",
+        type=date.fromisoformat,
+        default=None,
+        dest="start_date",
+        help="refetch: first filed date to read again (YYYY-MM-DD)",
+    )
+    parser.add_argument(
         "--end-date",
         type=date.fromisoformat,
         default=None,
         dest="end_date",
-        help="Freeze filer-targeted searches at YYYY-MM-DD across chained runs",
+        help="Freeze filer-targeted searches at YYYY-MM-DD across chained runs; "
+             "refetch: last filed date to read again",
     )
     parser.add_argument(
         "--date-field",
@@ -2160,6 +2261,10 @@ def main() -> None:
         )
     elif args.mode == "incremental":
         run_incremental(days=args.days)
+    elif args.mode == "refetch":
+        if not args.start_date or not args.end_date or args.end_date < args.start_date:
+            parser.error("--mode=refetch requires --start-date and --end-date, in order")
+        run_refetch(args.start_date, args.end_date)
     elif args.mode == "backfill":
         run_backfill(start_year=start_year, end_year=args.end_year,
                      date_field=args.date_field)

@@ -25,7 +25,7 @@ concurrency:
 jobs:
   filings:
     if: github.event_name == 'workflow_dispatch' || vars.PIPELINE_SCHEDULES_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # 25m coordination wait + up to 25m browser install, with enough room for
     # setup, the short filings scrape, map rebuild, and a retry dispatch.
     timeout-minutes: 90

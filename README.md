@@ -26,7 +26,7 @@ Every transaction is queryable: filter ~3 million records by committee, donor, d
 ```
 [GitHub Actions: daily cron at 8am PST]
         ↓
-[scraper/fetch.py]  downloads Excel exports from ORESTAR (last 14 days)
+[scraper/fetch.py]  downloads Excel exports from ORESTAR (last 14 days, or back to the last day read)
         ↓
 [scraper/process.py]  cleans, deduplicates, aggregates
         ↓

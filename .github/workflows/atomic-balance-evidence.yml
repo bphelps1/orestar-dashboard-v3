@@ -58,7 +58,7 @@ concurrency:
 
 jobs:
   evidence:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Coordination/setup plus at most three real summary/exact passes. Each
     # exact collector has a 70-minute soft budget; six hours is the hard cap.
     timeout-minutes: 360
