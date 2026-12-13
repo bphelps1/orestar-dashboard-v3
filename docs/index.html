@@ -23,7 +23,7 @@
   <div class="header-inner">
     <h1>Oregon Campaign Finance</h1>
     <p class="provenance">
-      Public ORESTAR data · Updated daily · 2006–present
+      Public ORESTAR data · <span id="updated-daily">Updated daily · </span>2006–present
     </p>
   </div>
 </header>
@@ -76,6 +76,14 @@
 </nav>
 
 <main>
+
+  <!-- Shown by renderFreshness() in app.js when the filings have fallen behind -->
+  <p class="stale-notice" id="stale-notice" role="status" hidden>
+    <strong>This site is <span id="stale-days"></span> days behind.</strong>
+    The newest filing here is from <span id="stale-filed"></span>. Anything filed with the
+    state since then is missing, so totals and cash on hand are out of date. Current filings
+    are on <a href="https://secure.sos.state.or.us/orestar/" target="_blank" rel="noopener">ORESTAR</a>.
+  </p>
 
   <!-- ══════════════════════════ OVERVIEW ══════════════════════════ -->
   <section id="tab-overview" class="tab-panel active">
@@ -223,7 +231,7 @@
     </div>
 
     <!-- ── Historical comparison ──────────────────────────────────────── -->
-    <p class="last-updated">Data through <span id="last-updated">—</span></p>
+    <p class="last-updated">Filings through <span id="filings-through">—</span> · Totals calculated <span id="totals-calculated">—</span></p>
   </section>
 
   <!-- ══════════════════════════ DONORS ══════════════════════════ -->

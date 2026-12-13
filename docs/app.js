@@ -2026,6 +2026,42 @@ function initCyclePresets(dateStartEl, dateEndEl, updateClearBtn) {
   });
 }
 
+// ── How recent the filings are ────────────────────────────────────────────────
+
+/** Days behind before the page says so. One failed daily refresh leaves the
+ *  newest filing 2 days old; past 3, several in a row have failed. */
+const STALE_AFTER_DAYS = 3;
+
+/** Whole days from a filed date to today, both by Oregon's calendar. */
+function daysBehind(filed) {
+  const today = new Date(new Date().toLocaleDateString("en-US", { timeZone: "America/Los_Angeles" }));
+  return Math.round((today - new Date(`${filed}T00:00:00`)) / 864e5);
+}
+
+/** Date the page by its newest filing, and say so when that has fallen behind.
+ *  Measured here rather than in the pipeline: once the pipeline stops, nothing
+ *  is left running to mark its last output as old. */
+function renderFreshness(summary) {
+  // A summary built before newest_filed_date existed has only the newest
+  // transaction date. Nothing is dated after it was filed, so that can make
+  // the data look older than it is but not newer.
+  const filed = summary.newest_filed_date || summary.date_range_end;
+  if (!filed) return;
+  const behind = daysBehind(filed);
+  const stale = behind > STALE_AFTER_DAYS;
+  const filedOn = new Date(`${filed}T00:00:00`).toLocaleDateString("en-US", {
+    month: "long", day: "numeric", year: "numeric",
+  });
+  const el = id => document.getElementById(id);
+
+  el("filings-through").textContent = filedOn;
+  el("totals-calculated").textContent = formatTimestamp(summary.last_updated);
+  el("stale-days").textContent = behind;
+  el("stale-filed").textContent = filedOn;
+  el("stale-notice").hidden = !stale;
+  el("updated-daily").hidden = stale;
+}
+
 // ── Overview ──────────────────────────────────────────────────────────────────
 
 async function loadOverview() {
@@ -2034,8 +2070,7 @@ async function loadOverview() {
     timelineData = await DL.getBlob("timeline");
   }
 
-  document.getElementById("last-updated").textContent = summaryData.last_updated
-    ? new Date(summaryData.last_updated).toLocaleString() : "—";
+  renderFreshness(summaryData);
 
   // Pre-fill date inputs with the dataset's full range (only if still blank)
   const dsEl = document.getElementById("date-start");
