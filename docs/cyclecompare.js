@@ -120,7 +120,45 @@ function ccRenderComposition(elId, sum_, cycleA, cycleB, elapsedNote) {
   chart.resize();
 }
 
+// ── Cash flow: where both cycles are cut, and the words above the chart ─────
+
+/**
+ * The last day the data covers: its newest filing, or its newest transaction
+ * in a summary built before newest_filed_date existed.
+ *
+ * Not the visitor's today. From 2026-11-06 the scraper was down for five
+ * weeks, and every day without filings counted as $0 raised.
+ */
+const ccDataThrough = () => summaryData.newest_filed_date || summaryData.date_range_end;
+
+/**
+ * Both cycles' totals through `day`, or that this cycle has nothing reported
+ * yet, which is not the same as having raised $0.
+ *
+ * No percentage before February. Gifts can be reported 30 days late and the
+ * past cycle's are all in, so an early one reads far too low: on December 31
+ * the 2024 and 2026 cycles would each have read −63%. Once every gift was
+ * reported, the figures for that same day were −10% and −6%.
+ */
+function ccCashCaption(host, { cycleA, cycleB, day, a, b, nothing }) {
+  let headline = `${nothing} reported for the ${cycleA} cycle yet  ·  filings through ${ccShortDate(ccDataThrough())}`;
+  if (a > 0) {
+    const dayB = `${+day.slice(0, 4) - (cycleA - cycleB)}${day.slice(4)}`;
+    const pct = b > 0 && day >= `${cycleA - 1}-02-01`
+      ? ` (${a >= b ? "+" : "−"}${Math.abs(Math.round(100 * (a - b) / b))}%)` : "";
+    headline = `Through ${ccShortDate(day)}: ${ccFmt$(a)}  ·  through ${ccShortDate(dayB)}: ${ccFmt$(b)}${pct}`;
+  }
+  ccCaption(host, [
+    ["cc-headline", headline],
+    // Recent gifts are still being reported; the past cycle's are all in.
+    ["cmp-note", "Committees report gifts up to 30 days after receiving them (7 days in the last six weeks before an election), so the latest weeks of this cycle are still filling in."],
+  ]);
+}
+
 // ── Cash flow, aligned by month-in-cycle ────────────────────────────────────
+
+/** The last day of a "YYYY-MM" month: day 0 of the month after it. */
+const ccMonthEnd = m => ccDay(new Date(+m.slice(0, 4), +m.slice(5), 0));
 
 function ccCumulative(timeline, year, limit) {
   const months = ccCycleMonths(year);
@@ -130,20 +168,28 @@ function ccCumulative(timeline, year, limit) {
   return months.slice(0, limit).map(m => (run += by[m] || 0));
 }
 
-function ccRenderCashFlow(elId, timeline, cycleA, cycleB, elapsed) {
+function ccRenderCashFlow(elId, timeline, cycleA, cycleB) {
   const el = document.getElementById(elId);
   if (!el) return;
   const inst = echarts.getInstanceByDom(el);
   if (inst) inst.dispose();
   const chart = echarts.init(el, null, { renderer: "svg" });
 
-  const aCum = ccCumulative(timeline, cycleA, elapsed);          // this cycle so far
-  const bCum = ccCumulative(timeline, cycleB, elapsed);          // same point last time
+  // Whole months only: one still under way would be set against all of the
+  // same month last cycle.
+  const ends = ccCycleMonths(cycleA).map(ccMonthEnd).filter(d => d <= ccDataThrough());
+  const whole = ends.length;
+  const aCum = ccCumulative(timeline, cycleA, whole);            // this cycle so far
+  const bCum = ccCumulative(timeline, cycleB, whole);            // same point last time
   const bFull = ccCumulative(timeline, cycleB, CC_MONTHS);       // where it ended
 
+  const [a, b] = whole ? [aCum[whole - 1], bCum[whole - 1]] : [0, 0];
+  ccCashCaption(el, { cycleA, cycleB, day: ends[whole - 1], a, b, nothing: "No full month of contributions" });
+
+  const names = [`${cycleA} so far`, `${cycleB} same point`, `${cycleB} full cycle`];
   chart.setOption({
     grid: { left: 76, right: 24, top: 30, bottom: 36 },
-    legend: { top: 0, data: [`${cycleA} so far`, `${cycleB} same point`, `${cycleB} full cycle`] },
+    legend: { top: 0, data: a > 0 ? names : [names[2]] },
     tooltip: { trigger: "axis", valueFormatter: ccFmt$ },
     xAxis: {
       type: "category",
@@ -158,16 +204,16 @@ function ccRenderCashFlow(elId, timeline, cycleA, cycleB, elapsed) {
     },
     series: [
       // Faded first so the like-for-like pair reads on top of it.
-      { name: `${cycleB} full cycle`, type: "line", data: bFull, smooth: false,
+      { name: names[2], type: "line", data: bFull, smooth: false,
         lineStyle: { width: 2, color: CC_PALETTE[1], opacity: 0.28 },
         itemStyle: { color: CC_PALETTE[1], opacity: 0.28 }, symbol: "none" },
-      { name: `${cycleB} same point`, type: "line", data: bCum, smooth: false,
+      { name: names[1], type: "line", data: bCum, smooth: false,
         lineStyle: { width: 2, color: CC_PALETTE[1] },
         itemStyle: { color: CC_PALETTE[1], borderColor: "#fff", borderWidth: 2 }, symbolSize: 8 },
-      { name: `${cycleA} so far`, type: "line", data: aCum, smooth: false,
+      { name: names[0], type: "line", data: aCum, smooth: false,
         lineStyle: { width: 2, color: CC_PALETTE[0] },
         itemStyle: { color: CC_PALETTE[0], borderColor: "#fff", borderWidth: 2 }, symbolSize: 8 },
-    ],
+    ].slice(0, a > 0 ? 3 : 1),              // nothing yet: only the past cycle's line
   });
   chart.resize();
 }
@@ -251,7 +297,7 @@ const ccCategoryLabel = () => ccPhone()
 /**
  * A caption above a comparison chart, as page text rather than drawn into the
  * chart: drawn text keeps the width it had when the chart was first drawn,
- * so after a rotation it ran off a phone screen. Pass null to hide it.
+ * so after a rotation it ran off a phone screen.
  */
 function ccCaption(host, lines) {
   let box = document.getElementById(`${host.id}-caption`);
@@ -261,8 +307,8 @@ function ccCaption(host, lines) {
     box.className = "cc-caption";
     host.parentNode.insertBefore(box, host);
   }
-  box.hidden = !lines || host.hidden;
-  box.innerHTML = (lines || []).map(([cls, text]) => `<p class="${cls}">${esc(text)}</p>`).join("");
+  box.hidden = host.hidden;
+  box.innerHTML = lines.map(([cls, text]) => `<p class="${cls}">${esc(text)}</p>`).join("");
 }
 
 const ccShortDate = (d, withYear = true) => {
@@ -280,8 +326,8 @@ function ccRenderCashFlowDaily(elId, dailyA, dailyB, cycleA, cycleB) {
 
   const days = ccCycleDays(cycleA);
   const shift = cycleA - cycleB;
-  const today = ccDay(new Date());
-  const cut = days.filter(d => d <= today).length;        // days of A elapsed, today included
+  const through = ccDataThrough();
+  const cut = days.filter(d => d <= through).length;      // days of A covered; 0 before it begins
 
   const aAll = ccCumulativeByDay(dailyA, days, 0);
   const bAll = ccCumulativeByDay(dailyB, days, shift);
@@ -289,27 +335,19 @@ function ccRenderCashFlowDaily(elId, dailyA, dailyB, cycleA, cycleB) {
   const bCum = bAll.map((v, i) => i < cut ? v : null);
 
   // The headline: both cycles cut at the same calendar day.
-  const last = days[Math.max(cut - 1, 0)];
-  const lastB = `${+last.slice(0, 4) - shift}${last.slice(4)}`;
-  const [a, b] = [aAll[Math.max(cut - 1, 0)] || 0, bAll[Math.max(cut - 1, 0)] || 0];
-  const pct = b > 0 ? ` (${a >= b ? "+" : "−"}${Math.abs(Math.round(100 * (a - b) / b))}%)` : "";
-  const headline = `Through ${ccShortDate(last)}: ${ccFmt$(a)}  ·  through ${ccShortDate(lastB)}: ${ccFmt$(b)}${pct}`;
+  const [a, b] = cut ? [aAll[cut - 1], bAll[cut - 1]] : [0, 0];
+  ccCashCaption(el, { cycleA, cycleB, day: through, a, b, nothing: "No contributions" });
 
   const names = [`${cycleA} so far`, `${cycleB} same day`, `${cycleB} full cycle`];
-  ccCaption(el, [
-    ["cc-headline", headline],
-    // Recent gifts are still being reported; the past cycle's are all in.
-    ["cmp-note", "Committees report gifts up to 30 days after receiving them (7 days in the last six weeks before an election), so the latest weeks of this cycle are still filling in."],
-  ]);
   chart.setOption({
     grid: { left: 76, right: 24, top: 30, bottom: 36 },
-    legend: { top: 0, data: names },
+    legend: { top: 0, data: a > 0 ? names : [names[2]] },
     tooltip: {
       trigger: "axis",
       formatter: ps => {
         const d = days[ps[0].dataIndex];
         const dB = `${+d.slice(0, 4) - shift}${d.slice(4)}`;
-        // This cycle first; the full-cycle line only past today, where it is
+        // This cycle first; the full-cycle line only past the cut, where it is
         // the one past-cycle figure left (before that it repeats "same day").
         const shown = ps.filter(p => p.value !== null && p.value !== undefined);
         const sameDay = shown.some(p => p.seriesName === names[1]);
@@ -348,10 +386,10 @@ function ccRenderCashFlowDaily(elId, dailyA, dailyB, cycleA, cycleB) {
       { name: names[0], type: "line", data: aCum, showSymbol: false,
         lineStyle: { width: 2, color: CC_PALETTE[0] }, itemStyle: { color: CC_PALETTE[0] },
         // Mark where both lines stop, so the comparison point is explicit.
-        markPoint: cut ? { symbol: "circle", symbolSize: 9, label: { show: false },
+        markPoint: { symbol: "circle", symbolSize: 9, label: { show: false },
           itemStyle: { color: CC_PALETTE[0], borderColor: "#fff", borderWidth: 2 },
-          data: [{ coord: [cut - 1, a] }] } : undefined },
-    ],
+          data: [{ coord: [cut - 1, a] }] } },
+    ].slice(0, a > 0 ? 3 : 1),              // nothing yet: only the past cycle's line
   });
   chart.resize();
 }
@@ -359,16 +397,13 @@ function ccRenderCashFlowDaily(elId, dailyA, dailyB, cycleA, cycleB) {
 let ccCashPick = 0;
 
 /** Draw the to-the-day comparison, or the monthly one if daily totals are unavailable. */
-async function ccDrawCash(cur, cycle, elapsed) {
+async function ccDrawCash(cur, cycle) {
   const pick = ++ccCashPick;
   const ids = ccScope.filerIds;
   const [a, b] = await Promise.all([ccFetchDaily(cur, ids), ccFetchDaily(cycle, ids)]);
   if (pick !== ccCashPick) return;                         // a later pick wins
   if (a && b) ccRenderCashFlowDaily("cc-cash-chart", a, b, cur, cycle);
-  else {
-    ccCaption(document.getElementById("cc-cash-chart"), null);
-    ccRenderCashFlow("cc-cash-chart", ccTimeline(), cur, cycle, elapsed);
-  }
+  else ccRenderCashFlow("cc-cash-chart", ccTimeline(), cur, cycle);
 }
 
 // ── Wiring ──────────────────────────────────────────────────────────────────
@@ -533,8 +568,8 @@ function initCycleCompare() {
       ccRenderParty("cc-party-chart", cur, cycle)));
 
   const cashSel = ccBuildCycleSelect("#overview-timeline-box", "cc-cash", cycle =>
-    ccDrawCash(cur, cycle, elapsed));
-  ccDrawFundraising = () => cashSel && ccDrawCash(cur, +cashSel.value, elapsed);
+    ccDrawCash(cur, cycle));
+  ccDrawFundraising = () => cashSel && ccDrawCash(cur, +cashSel.value);
 
   // A scope set before the controls existed (a committee page opened first)
   // still has to hide the controls it does not support.
