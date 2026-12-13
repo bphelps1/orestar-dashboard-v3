@@ -1,7 +1,7 @@
 """Focused regression tests for coverage-diff refusal hardening.
 
-These tests exercise only pure ordering/parsing/state helpers.  They make no
-ORESTAR requests and do not require a database.
+These tests exercise ordering/parsing/state helpers, and one whole run against
+stand-ins.  They make no ORESTAR requests and do not require a database.
 """
 
 from __future__ import annotations
@@ -11,8 +11,10 @@ import gzip
 import io
 import json
 import sys
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from openpyxl import Workbook
@@ -921,6 +923,87 @@ def test_prioritise_keeps_cost_order_and_one_giant_per_slice(monkeypatch) -> Non
         "small-slow",
         "big-slow",
     ]
+
+
+# Filer 33 as the nightly comparison knew it on 2026-12-13: tried 17 times and
+# never finished, because it needs 54 searches and a runner gets 50.
+UNFINISHABLE_ROWS = 183_208
+UNFINISHABLE_ENTRY = {
+    "filer_id": "33",
+    "complete": None,
+    "last_attempt": "2026-11-04",
+    "last_failure": "unusable_window",
+    "failure_count": 17,
+}
+
+
+def test_prioritise_puts_a_committee_no_runner_can_finish_last(monkeypatch) -> None:
+    costs = {
+        "33": UNFINISHABLE_ROWS,
+        "191": 58_925,
+        "275": 56_467,
+        "small-1": 10,
+        "small-2": 900,
+        "just-fits": DC.RUNNER_ROW_LIMIT,
+        "just-over": DC.RUNNER_ROW_LIMIT + 1,
+    }
+    monkeypatch.setattr(DC, "_costs", lambda _filer_ids: costs)
+
+    def order(*filer_ids: str) -> list[str]:
+        targets = [{"filer_id": fid} for fid in filer_ids]
+        return _ids(DC._prioritise(targets, {"33": UNFINISHABLE_ENTRY}))
+
+    # The next large committee takes the front slot, and 33 goes after the
+    # other large ones too: ahead of them it would use up their searches.
+    assert order("33", "191", "275", "small-1", "small-2") == [
+        "275", "small-1", "small-2", "191", "33",
+    ]
+    assert order("33", "small-1", "small-2") == ["small-1", "small-2", "33"]
+    # Moved, not dropped: it still gets whatever searches are left.
+    assert order("33") == ["33"]
+
+    assert order("just-fits", "small-1") == ["just-fits", "small-1"]
+    assert order("just-over", "33", "small-1") == ["small-1", "33", "just-over"]
+
+
+def test_a_night_with_an_unfinishable_committee_still_compares_the_rest(
+    monkeypatch, capsys,
+) -> None:
+    """Drive the real run against an ORESTAR that stops after 50 searches."""
+    small = [f"small-{n}" for n in range(20)]
+    rows = {"33": UNFINISHABLE_ROWS, "191": 58_925, **dict.fromkeys(small, 100)}
+    searches = {"33": 54, "191": 24, **dict.fromkeys(small, 1)}
+    asked: list[str] = []
+
+    def answer(_page, filer_id, *_args, **_kwargs):
+        asked.append(filer_id)
+        spent = sum(searches[fid] for fid in asked)
+        return {} if spent <= DC.RUNNER_SEARCH_LIMIT else None
+
+    entries = {"33": dict(UNFINISHABLE_ENTRY)}
+    browser = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(DC, "sync_playwright", nullcontext)
+    monkeypatch.setattr(
+        DC.F, "setup_browser_retrying", lambda _pw: (browser, None, None))
+    monkeypatch.setattr(DC, "transaction_snapshot_id", lambda _path: "sha256:now")
+    monkeypatch.setattr(DC, "_current_transaction_snapshot_id", lambda: "sha256:now")
+    monkeypatch.setattr(DC, "transaction_filer_snapshots", lambda *_args: {
+        fid: {"filer_transaction_digest": f"sha256:{fid}"} for fid in rows})
+    monkeypatch.setattr(DC, "_active_paired_requirements", lambda: {})
+    monkeypatch.setattr(DC, "_costs", lambda _filer_ids: rows)
+    monkeypatch.setattr(DC, "_load", lambda: entries)
+    monkeypatch.setattr(DC, "_save", lambda _entries: None)
+    monkeypatch.setattr(DC, "orestar_ids", answer)
+    monkeypatch.setattr(
+        DC.SC, "_flagged_committees", lambda: [{"filer_id": fid} for fid in rows])
+    monkeypatch.setattr(sys, "argv", ["diff_coverage.py", "--flagged", "--recheck"])
+
+    assert DC.main() == 0
+
+    assert asked == ["191", *small, "33"]
+    assert "RUN_RESULT attempted=22 usable=21 unusable=1" in capsys.readouterr().out
+    assert entries["33"]["complete"] is None
+    assert entries["33"]["failure_count"] == 18
 
 
 def test_record_failure_preserves_existing_usable_evidence() -> None:

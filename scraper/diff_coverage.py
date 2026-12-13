@@ -153,6 +153,19 @@ ORESTAR_REQUEST_DELAY = max(3.0, F.REQUEST_DELAY)
 # seeded window still covers a contiguous piece of the original date range.
 SEED_TARGET_ROWS = 4_000
 
+# ORESTAR answers 50 of this comparison's searches from one runner, then stops.
+# Measured from 2026-09-30 to 2026-12-13: all 33 runs cut off between two
+# committees had been given exactly 50, and no run got further. Other jobs are
+# cut off elsewhere: the daily fetch gets 25.
+RUNNER_SEARCH_LIMIT = 50
+
+# Roughly the most rows one runner can finish: one search for the full range,
+# then one for each date window. A window closes before the day that would
+# overfill it, so the ten largest committees average 3,100 to 4,000 rows a
+# window. No committee is near the line: one step down from filer 33's 183,208
+# rows is filer 191 with 58,925, which takes 24 searches.
+RUNNER_ROW_LIMIT = (RUNNER_SEARCH_LIMIT - 1) * 3_000
+
 log = logging.getLogger("diff_coverage")
 
 Window = tuple[str, date, date, str | None, str | None, str | None]
@@ -1181,9 +1194,17 @@ def _prioritise(targets: list[dict], entries: dict) -> list[dict]:
     # Letting one through per run keeps the giants genuinely re-checked —
     # they are where withdrawn rows actually live — without letting them own
     # the budget. The rest move to the back rather than being dropped.
-    big = [t for t in out if _c(t) > UI_ROW_CAP]
+    #
+    # That slot is only for a committee the runner can finish. One that needs
+    # more searches than a runner gets fails from any position, and from the
+    # front it takes everyone else down with it: the run compares nothing, and
+    # a run that compares nothing ends the night's chain. Filer 33 (54
+    # searches) cost nine whole nights that way between 2026-10-02 and
+    # 2026-11-04. Last, it can only use searches nobody else needs.
     small = [t for t in out if _c(t) <= UI_ROW_CAP]
-    return (big[:1] + small + big[1:]) if big else out
+    big = [t for t in out if UI_ROW_CAP < _c(t) <= RUNNER_ROW_LIMIT]
+    too_big = [t for t in out if _c(t) > RUNNER_ROW_LIMIT]
+    return big[:1] + small + big[1:] + too_big
 
 
 def _strict_utc_timestamp(value) -> float | None:
