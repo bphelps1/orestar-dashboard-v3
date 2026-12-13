@@ -751,12 +751,11 @@ function timelineCashPosition(rows, beginningBalances, throughMonth) {
 // timeline array. Cash on hand uses timelineCashNet so an ORESTAR-nonreturning
 // historical row remains visible without moving the current cash balance.
 function statsFromTimeline(rows, beginningBalances, fullTimeline, cashThroughMonth) {
-  // ORESTAR methodology (empirically verified):
-  // contributions = Cash Contribution + In-Kind (ORESTAR "Cash Contributions")
-  // expenditures = Cash Expenditure + In-Kind mirrored (ORESTAR "Cash Expenditures")
-  // loans_received / loan_payments = separate ORESTAR line items
-  // COH = begin + contributions + loans_received + other_receipts
-  //       - expenditures - loan_payments - other_disbursements
+  // What a month counts depends on whose it is (see scraper/process.py).
+  // Statewide: contributions leave out in-kind, and expenditures are Cash
+  // Expenditure rows alone. One committee: both follow ORESTAR's Total
+  // Contributions and Total Expenditures lines, which add non-exempt loans and
+  // count in-kind on both sides. The tiles' help text says which applies.
   const totalIn      = rows.reduce((s, r) => s + (r.contributions || 0), 0);
   const totalInKind  = rows.reduce((s, r) => s + (r.inkind || 0), 0);
   const totalOut     = rows.reduce((s, r) => s + (r.expenditures || 0), 0);
@@ -794,7 +793,7 @@ const CALC_TILE_META = {
     tip: "<strong>Counted:</strong> The committee's cash position at the start of the selected period.<br><strong>Condition:</strong> Anchored to the first-ever ORESTAR beginning balance for this committee, then rolled forward year-to-year using our transaction data.<br><strong>Meaning:</strong> How much cash the committee started with. Only the very first year's balance comes from ORESTAR; every subsequent year is calculated from the prior year's ending balance.",
   },
   cash_contributions: {
-    label: "Cash Contributions",
+    label: "Total Contributions",
     orestar_field: "orestar_contributions",
     tip: "<strong>Historical total:</strong> All held Cash Contribution, non-exempt loan, and In-Kind Contribution rows in this period. Rows remain visible even when current ORESTAR evidence says they should not move today's cash balance.<br><strong>Note:</strong> In-kind appears on both sides and loans are also broken out below; neither is counted twice in Net Cash Flow.",
   },
@@ -808,7 +807,7 @@ const CALC_TILE_META = {
     tip: "<strong>Historical breakout:</strong> Held Loan Received (Non-Exempt) rows. These rows are already included in the contribution total above. When ORESTAR's annual loan line is paired to this same transaction snapshot and differs, Net Cash Flow uses that reported amount and Cash Treatment Adjustment exposes the difference.",
   },
   cash_expenditures: {
-    label: "Cash Expenditures",
+    label: "Total Expenditures",
     orestar_field: "orestar_expenditures",
     tip: "<strong>Historical total:</strong> All held Cash Expenditure and non-exempt loan-payment rows, plus in-kind mirrored from contributions. Rows remain visible even when they do not move the current cash lane.",
   },
@@ -850,7 +849,7 @@ const CALC_TILE_META = {
   inkind_contributions: {
     label: "In-Kind (included above)",
     nonCoh: true,
-    tip: "<strong>Shown for transparency.</strong> Already included in Cash Contributions and mirrored in Cash Expenditures. Nets to zero for cash balance purposes.<br><strong>Condition:</strong> Transactions with type 'C' and sub-type 'In-Kind Contribution'.",
+    tip: "<strong>Shown for transparency.</strong> Already included in Total Contributions and mirrored in Total Expenditures. Nets to zero for cash balance purposes.<br><strong>Condition:</strong> Transactions with type 'C' and sub-type 'In-Kind Contribution'.",
   },
   // ── ORESTAR-reported values (for comparison / validation) ─────────────────
   orestar_ending: {
@@ -2214,8 +2213,33 @@ function setStatewideCashNote(show) {
     `is still counted in Expenditures.`;
 }
 
+/** Show the help text that fits the view: "statewide" or "committee". The
+ *  Contributions and Expenditures tiles count different things in each. */
+function setTileHelp(view) {
+  document.querySelectorAll("#stat-cards [data-help]").forEach(el => {
+    el.hidden = el.dataset.help !== view;
+  });
+}
+
+/**
+ * The statewide Expenditures figure, which is cash only.
+ *
+ * Months stored before December 2026 add up every expenditure record instead,
+ * accounts payable and agent spending included. They show themselves by not
+ * adding up to summary.total_expenditures, which was always cash only. Until a
+ * daily refresh replaces them, that total answers for all time, and nothing
+ * stored answers for a date range (null).
+ */
+function statewideExpenditures(totalOut, allMonths, hasDate) {
+  const cashTotal = summaryData.total_expenditures;
+  const monthsTotal = allMonths.reduce((s, r) => s + (r.expenditures || 0), 0);
+  if (Math.abs(monthsTotal - cashTotal) < 1) return totalOut;
+  return hasDate ? null : cashTotal;
+}
+
 function renderOverviewGlobal() {
   setStatewideCashNote(true);
+  setTileHelp("statewide");
   // Always compute stat cards from timeline — ensures consistency with Account Summary
   const hasDate = state.dateStart || state.dateEnd;
   const fullGlobalTl = timelineData || [];
@@ -2232,9 +2256,11 @@ function renderOverviewGlobal() {
     tlRows, globalBeginBal, fullGlobalTl,
     hasDate ? activeCashThroughMonth() : null,
   );
+  const expenditures = statewideExpenditures(totalOut, fullGlobalTl, hasDate);
   document.getElementById("stat-contributions").textContent = fmt$(totalIn);
   document.getElementById("stat-inkind").textContent        = fmt$(totalInKind);
-  document.getElementById("stat-expenditures").textContent  = fmt$(totalOut);
+  document.getElementById("stat-expenditures").textContent  = fmt$(expenditures);
+  document.getElementById("expenditures-pending").hidden    = expenditures !== null;
   document.getElementById("stat-cash-on-hand").textContent  = fmt$(cashOnHand);
   document.getElementById("stat-transactions").textContent  = count ? fmtNum(count) : "—";
   updateCohIndicator(null);  // No single-filer indicator for global view
@@ -2917,6 +2943,7 @@ function setOverviewTiles(mode, profile) {
 
 function renderOverviewSingleFiler(profile) {
   setStatewideCashNote(false);
+  setTileHelp("committee");
   const pulseEl = document.getElementById("campaign-pulse");
   if (pulseEl) pulseEl.hidden = true;
   // The comparisons now read this committee's own money rather than the state's.
@@ -3296,9 +3323,9 @@ function renderOverviewMultiFiler(profiles) {
     <div class="filer-card">
       <div class="filer-card-name">${esc(p.name)}</div>
       <div class="filer-card-stats">
-        <div class="filer-card-stat-label">Cash Contributions</div>
+        <div class="filer-card-stat-label">Total Contributions</div>
         <div class="filer-card-stat-value">${fmt$(s.totalIn)}</div>
-        <div class="filer-card-stat-label">In-Kind Received</div>
+        <div class="filer-card-stat-label">In-Kind (included above)</div>
         <div class="filer-card-stat-value">${fmt$(s.totalInKind)}</div>
         <div class="filer-card-stat-label">Total Expenditures</div>
         <div class="filer-card-stat-value">${fmt$(s.totalOut)}</div>

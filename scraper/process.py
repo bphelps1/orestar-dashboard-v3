@@ -1950,8 +1950,12 @@ def aggregate(df: pd.DataFrame) -> None:
         inkind_contribs.groupby("month")["amount"].sum().reset_index()
         .rename(columns={"amount": "inkind"})
     )
+    # Cash only, so the months add up to summary.total_expenditures. Every
+    # type-E row would also bring in accounts payable, agent spending, personal
+    # expenditures awaiting reimbursement and loan payments. That is what the
+    # homepage tile showed until December 2026, $193.8M over what it said it was.
     expend_monthly = (
-        expenditures.groupby("month")["amount"].sum().reset_index()
+        _cash_expend_global.groupby("month")["amount"].sum().reset_index()
         .rename(columns={"amount": "expenditures"})
     )
     count_monthly = (

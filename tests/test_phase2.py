@@ -153,6 +153,51 @@ def test_newest_filed_date_is_the_last_filing(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Test: statewide expenditures, which the homepage adds up month by month
+# ---------------------------------------------------------------------------
+
+def test_statewide_months_count_cash_expenditures_only(tmp_path):
+    """The homepage tile answers to any date range, so every month has to be
+    cash only. One corrected grand total would still leave the ranges wrong."""
+    rows = [
+        ("2026-01-10", "C", "Cash Contribution", 1000.0),
+        ("2026-01-11", "C", "In-Kind Contribution", 40.0),
+        ("2026-01-12", "E", "Cash Expenditure", 100.0),
+        ("2026-01-13", "E", "Account Payable", 7000.0),
+        ("2026-02-12", "E", "Cash Expenditure", 25.5),
+        ("2026-02-13", "E", "Expenditure Made by an Agent", 600.0),
+        ("2026-02-14", "E", "Personal Expenditure for Reimbursement", 50.0),
+        ("2026-02-15", "E", "Loan Payment (Non-Exempt)", 9.0),
+        # No cash moved in March. It still counts as a month, at $0.
+        ("2026-03-01", "E", "Account Payable", 3.0),
+    ]
+    df = pd.DataFrame(rows, columns=["tran_date", "tran_type", "sub_type", "amount"])
+    df["tran_id"] = [str(i) for i in range(len(df))]
+    df["filed_date"] = df["tran_date"]
+    df["contributor_payee"] = "Someone"
+    df["filer"] = "Committee X"
+
+    result = run_aggregate(df, tmp_path=tmp_path)
+    summary, months = result["summary.json"], result["timeline.json"]
+
+    assert {m["month"]: m["expenditures"] for m in months} == {
+        "2026-01": 100.0, "2026-02": 25.5, "2026-03": 0.0,
+    }
+    assert sum(m["expenditures"] for m in months) == summary["total_expenditures"] == 125.5
+
+    # Cash on hand is worked out separately, and a loan payment does move cash.
+    assert summary["global_cash_on_hand"] == 1000.0 - 100.0 - 25.5 - 9.0
+    assert sum(m["cash_balance_net"] for m in months) == summary["global_cash_on_hand"]
+
+    # A committee's own page follows ORESTAR's Total Expenditures line instead:
+    # cash, plus non-exempt loan payments, plus in-kind.
+    [committee] = [v for k, v in result.items() if k.startswith("filers/")]
+    assert {m["month"]: m["expenditures"] for m in committee["timeline"]} == {
+        "2026-01": 140.0, "2026-02": 34.5, "2026-03": 0.0,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Test: per-filer COH with ORESTAR beginning balance
 # ---------------------------------------------------------------------------
 
