@@ -131,6 +131,28 @@ def test_date_range_start_uses_tran_date(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Test: newest_filed_date, which the homepage dates itself by
+# ---------------------------------------------------------------------------
+
+def test_newest_filed_date_is_the_last_filing(tmp_path):
+    """Not the newest transaction, and not the day the totals were rebuilt."""
+    df = pd.DataFrame({
+        "tran_id": ["1", "2"],
+        "filed_date": ["2026-11-05", "2026-11-02"],
+        "tran_date": ["2026-10-20", "2026-11-01"],
+        "amount": [100.0, 200.0],
+        "tran_type": ["C", "C"],
+        "sub_type": ["Cash Contribution", "Cash Contribution"],
+        "contributor_payee": ["Donor A", "Donor B"],
+        "filer": ["Committee X", "Committee X"],
+    })
+
+    summary = run_aggregate(df, tmp_path=tmp_path)["summary.json"]
+    assert summary["newest_filed_date"] == "2026-11-05"
+    assert summary["date_range_end"] == "2026-11-01"
+
+
+# ---------------------------------------------------------------------------
 # Test: per-filer COH with ORESTAR beginning balance
 # ---------------------------------------------------------------------------
 

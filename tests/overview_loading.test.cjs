@@ -8,7 +8,7 @@ function harness(){
  const c=vm.createContext({summaryData:null,byTypeDataGlobal:null,timelineData:null,state:{selectedFilers:[{slug:'jason_for_bend'}]},
  document:{getElementById(id){if(!elements.has(id))elements.set(id,{value:''});return elements.get(id)}},
  DL:{async getBlob(key){reads.push(key);if(key==='by_contributor_type' && c.failLabels)throw Error('label timeout');return {date_range_end:'2026-09-21'}}},
- loadFilerProfile:async slug=>({slug}),setOverviewTiles(){},loadTimeline:async()=>{},renderFilerRaceHeader(){},
+ loadFilerProfile:async slug=>({slug}),renderFreshness(){},setOverviewTiles(){},loadTimeline:async()=>{},renderFilerRaceHeader(){},
  renderOverviewGlobal(){renders.push('global')},renderOverviewSingleFiler(p){renders.push(p.slug)},renderOverviewMultiFiler(){renders.push('multi')},});
  vm.runInContext(code,c);return {c,reads,renders};
 }

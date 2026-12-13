@@ -1875,6 +1875,12 @@ def aggregate(df: pd.DataFrame) -> None:
         "num_expenditures":     int(len(expenditures)),
         "date_range_start":     _eff_date.min().strftime("%Y-%m-%d") if len(df) else "",
         "date_range_end":       _eff_date.max().strftime("%Y-%m-%d") if len(df) else "",
+        # How recent the data is, which no other date here says: date_range_end
+        # is when money moved, often weeks before it was filed, and last_updated
+        # is only when this ran. From 2026-11-06 the scraper was down for five
+        # weeks while the weekly metadata job kept rebuilding the same rows, and
+        # the homepage showed that time as "Data through".
+        "newest_filed_date":    df["filed_date"].max().strftime("%Y-%m-%d") if len(df) else "",
         "last_updated":         datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     _write_json("summary.json", summary)

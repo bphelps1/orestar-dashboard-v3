@@ -207,6 +207,7 @@ Uncertain matches (80–95% fuzzy confidence) are published to `dashboard_cache(
 - **The race map only shows candidates with a current ORESTAR election on file.** Districts with no declared candidate render gray. Senate coverage is about half the chamber in any cycle — Oregon staggers Senate terms, so only half the seats are up.
 - **5,000-record limit per ORESTAR export.** The scraper uses short date windows to stay under it and logs a warning when a window comes close.
 - **ORESTAR is session-based.** No API key required, but its URL structure could change; check the Actions logs if the daily workflow starts failing.
+- **How recent the data is.** The homepage dates itself by the newest filed date held (`newest_filed_date` in the `summary` blob) and shows a notice once that is more than 3 days old. The time of the last rebuild appears separately, as "Totals calculated": the weekly metadata job rebuilds the totals whether or not new filings came in.
 - **Amendments.** When a transaction is amended, ORESTAR issues a new row referencing the original; the pipeline drops superseded originals so totals aren't double-counted.
 
 ---
