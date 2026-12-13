@@ -65,3 +65,8 @@ test('a summary from before newest_filed_date existed still dates the page',asyn
  assert.match(page.text('class="last-updated"'),/^Filings through November 5, 2026 ·/);
  assert.ok(page.shown('stale-notice'));
 });
+test('the GitHub alert waits exactly as long as the homepage does',()=>{
+ const alert=fs.readFileSync(path.join(__dirname,'../scripts/stale_data_alert.py'),'utf8');
+ const limit=text=>text.match(/STALE_AFTER_DAYS = (\d+)/)[1];
+ assert.equal(limit(alert),limit(source));
+});
