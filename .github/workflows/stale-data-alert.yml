@@ -1,0 +1,42 @@
+name: Stale Data Alert
+
+# Opens one GitHub issue, assigned to the owner, when the newest filing is more
+# than 3 days old, and closes it when filings are coming in again. See
+# scripts/stale_data_alert.py for why it does not go by the refresh's own result.
+
+on:
+  workflow_run:
+    # Must match the name in daily-refresh.yml exactly.
+    workflows: [Daily Data Refresh]
+    types: [completed]  # whether it passed, failed or was cancelled
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Open a test alert, to see that it reaches you. The next run closes it."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: stale-data-alert
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      # The runner's own Python and nothing installed: the last outage was a
+      # tool that would not install, and this has to run during one.
+      - name: Open or close the alert
+        run: python3 scripts/stale_data_alert.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TEST_ALERT: ${{ inputs.test }}

@@ -68,6 +68,7 @@ Cadence: the weekly `donor-resolve` workflow rebuilds the whole graph; the daily
 orestar-dashboard/
 ├── .github/workflows/
 │   ├── daily-refresh.yml     # daily at 8am PST — scrape, aggregate, sync to Supabase
+│   ├── stale-data-alert.yml  # after each refresh — opens an issue if filings have stopped
 │   ├── backfill.yml          # manual historical pull
 │   ├── supabase-load.yml     # one-off full reload of the transactions table
 │   ├── donor-resolve.yml     # weekly full donor entity resolution
@@ -208,6 +209,7 @@ Uncertain matches (80–95% fuzzy confidence) are published to `dashboard_cache(
 - **5,000-record limit per ORESTAR export.** The scraper uses short date windows to stay under it and logs a warning when a window comes close.
 - **ORESTAR is session-based.** No API key required, but its URL structure could change; check the Actions logs if the daily workflow starts failing.
 - **How recent the data is.** The homepage dates itself by the newest filed date held (`newest_filed_date` in the `summary` blob) and shows a notice once that is more than 3 days old. The time of the last rebuild appears separately, as "Totals calculated": the weekly metadata job rebuilds the totals whether or not new filings came in.
+- **Hearing about an outage.** The *Stale Data Alert* workflow applies the same rule after each daily refresh. Once the newest filing is more than 3 days old it opens one GitHub issue, assigned to the repository's owner, and it closes the issue when filings are coming in again. To see that the alert reaches you, run the workflow from the Actions tab with the test box ticked. It cannot warn you if GitHub stops running the schedules, which it does after 60 days without activity in the repository; the homepage notice still appears then.
 - **Amendments.** When a transaction is amended, ORESTAR issues a new row referencing the original; the pipeline drops superseded originals so totals aren't double-counted.
 
 ---
