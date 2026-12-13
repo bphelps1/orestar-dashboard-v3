@@ -17,7 +17,7 @@ import yaml
 
 WORKFLOWS = sorted((Path(__file__).parents[1] / '.github/workflows').glob('*.yml'))
 LONG_DB_SCRIPTS = ('scraper/process.py', 'scraper/refresh_donor_aggregates.py',
-                   'scraper/resolve_donors.py')
+                   'scraper/resolve_donors.py', 'scraper/verify_database_ids.py')
 # One-off manual load, never run in v2. Its 60-minute job timeout is already
 # shorter than the budget any of these steps would get.
 EXEMPT = {'supabase-load.yml'}

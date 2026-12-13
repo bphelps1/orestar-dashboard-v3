@@ -151,6 +151,7 @@ jobs:
       # 2026-10-19 and 2026-10-22 this step never ran and the next day started
       # from the previous generation.
       - name: Publish pipeline state
+        id: publish
         run: python scripts/pipeline_state.py push transactions auxiliary
 
       - name: Re-key donor aggregates onto resolved entities
@@ -168,6 +169,14 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SUPABASE_STORAGE_BUCKET: exports
+
+      - name: Check that the database and the files hold the same transactions
+        # A refresh that dies between writing the one and publishing the other
+        # leaves rows that only the database has, and the next run does not
+        # always clear them. After the re-key, so that it holds nothing up.
+        if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        timeout-minutes: 10
+        run: python scraper/verify_database_ids.py
 
       - name: Report an unfinished re-read
         if: ${{ !cancelled() && steps.refetch.outcome == 'failure' }}
