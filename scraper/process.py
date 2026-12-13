@@ -564,6 +564,46 @@ def _summary_cash_fields_match_year(
         and exact_evidence_identifier_is_valid(row.get("scope_capture_id"))
     )
 
+
+def _filed_under(frame: pd.DataFrame, filer_ids: list[str]) -> pd.Series:
+    """The committee number each of a page's rows was filed under.
+
+    Every row on a page with one number is that number's. A page can cover
+    several, and then each row belongs only to the number that filed it.
+    """
+    if len(filer_ids) == 1:
+        return pd.Series(str(filer_ids[0]), index=frame.index)
+    if "filer id" not in frame.columns:
+        return pd.Series("", index=frame.index)
+    return frame["filer id"].astype(str).str.strip()
+
+
+def _held_loans(
+    frame: pd.DataFrame, sub_type: str, filer_ids: list[str],
+) -> dict[tuple[str, int], float]:
+    """Loan principal we hold of one kind, by (committee number, year).
+
+    ORESTAR states what it counted as cash for each committee number on its
+    own, so a loan can only be checked against the statement of the number that
+    filed it. Checking a page's loans against the sum of its numbers'
+    statements instead skipped every year that one of them has no statement
+    for. A committee that registers again under a new number shares no year with
+    its old one, so none of the old number's loans were ever checked: Friends
+    of Lynn Peterson (18404 and 5744) kept $75,161.18 of 2006 loans that
+    ORESTAR's own 2006 statement for 5744 does not count.
+    """
+    if frame.empty or not {"sub_type", "year", "amount"} <= set(frame.columns):
+        return {}
+    loans = frame[frame["sub_type"] == sub_type]
+    if loans.empty:
+        return {}
+    totals = loans.groupby(
+        [_filed_under(loans, filer_ids), loans["year"]]
+    )["amount"].sum()
+    return {(str(fid), int(year)): float(total)
+            for (fid, year), total in totals.items()}
+
+
 _SUMMABLE = ("ending_cash_balance", "beginning_balance", "contributions",
              "expenditures", "other_receipts", "other_disbursements",
              "balance_adjustments", "inkind_contributions",
@@ -2838,6 +2878,12 @@ def aggregate_filers(
             return _current_year_digests_here.get(
                 year, EMPTY_CASH_SCOPE_DIGEST,
             )
+
+        def _own_statement(fid, year) -> dict | None:
+            """One committee number's own ORESTAR statement for one year."""
+            return (((_yearly_summaries.get(str(fid)) or {}).get("years") or {})
+                    .get(str(int(year))))
+
         filer_contrib = get_group(contrib_groups, name)
         filer_inkind  = get_group(inkind_groups,  name)
         filer_expend  = get_group(expend_groups,  name)
@@ -3048,17 +3094,16 @@ def aggregate_filers(
         _or_for_coh = _dated(filer_or)  # All type OR, minus anything undated
         _exempt_dropped: dict[str, float] = {}
         _summary_treatment_pending_years: set[str] = set()
-        if (not _or_for_coh.empty and "year" in _or_for_coh.columns
-                and "sub_type" in _or_for_coh.columns):
-            _uncounted_years: set[int] = set()
-            _exempt_years = {
-                str(int(year)) for year in _or_for_coh.loc[
-                    _or_for_coh["sub_type"] == "Loan Received (Exempt)",
-                    "year",
-                ].dropna()
-            }
-            for _yr_s in sorted(_exempt_years):
-                _ty = (_name_to_yearly.get(name, {}) or {}).get(_yr_s)
+        # Checked per committee number, against that number's own statement:
+        # see _held_loans.
+        _exempt_held = _held_loans(
+            _or_for_coh, "Loan Received (Exempt)", _scope_fids,
+        )
+        if _exempt_held:
+            _uncounted: set[tuple[str, int]] = set()
+            for _fid, _yr in sorted(_exempt_held):
+                _yr_s = str(_yr)
+                _ty = _own_statement(_fid, _yr)
                 if (not _summary_cash_fields_match_year(
                         _ty,
                         _digest_for_year(_yr_s),
@@ -3090,25 +3135,29 @@ def aggregate_filers(
                 if _parsed <= 0.0:
                     _summary_treatment_pending_years.add(_yr_s)
                     continue                      # cannot tell a parsed record from a blank one
-                _uncounted_years.add(int(_yr_s))
-            if _uncounted_years:
+                _uncounted.add((_fid, _yr))
+            if _uncounted:
                 _mask = (
-                    (_or_for_coh["sub_type"] == "Loan Received (Exempt)")
-                    & (_or_for_coh["year"].isin(_uncounted_years))
+                    _or_for_coh["sub_type"] == "Loan Received (Exempt)"
+                ) & pd.Series(
+                    [(_fid, int(_yr)) in _uncounted for _fid, _yr in zip(
+                        _filed_under(_or_for_coh, _scope_fids),
+                        _or_for_coh["year"],
+                    )],
+                    index=_or_for_coh.index,
                 )
-                if bool(_mask.any()):
-                    for _y, _a in (
-                        _or_for_coh[_mask].groupby("year")["amount"].sum().items()
-                    ):
-                        _exempt_dropped[str(int(_y))] = round(float(_a), 2)
-                    _or_for_coh = _or_for_coh[~_mask]
-                    log.info(
-                        "%s: excluding %s of exempt loans from cash (%s) — "
-                        "ORESTAR's own summary reports none for those years",
-                        name,
-                        f"${sum(_exempt_dropped.values()):,.2f}",
-                        ", ".join(sorted(_exempt_dropped)),
-                    )
+                for _y, _a in (
+                    _or_for_coh[_mask].groupby("year")["amount"].sum().items()
+                ):
+                    _exempt_dropped[str(int(_y))] = round(float(_a), 2)
+                _or_for_coh = _or_for_coh[~_mask]
+                log.info(
+                    "%s: excluding %s of exempt loans from cash (%s) — "
+                    "ORESTAR's own summary reports none for those years",
+                    name,
+                    f"${sum(_exempt_dropped.values()):,.2f}",
+                    ", ".join(sorted(_exempt_dropped)),
+                )
 
         # Calculate net transactions per year for COH computation
         def _yearly_net(contrib_df, expend_df, or_df, od_df, ba_df):
@@ -3549,43 +3598,38 @@ def aggregate_filers(
         # record; after it, a correctly parsed weekly figure can still be stale
         # once daily transaction collection advances. In either case our raw
         # current transaction figure stands.
+        #
+        # Decided once, here, per committee number (see _held_loans). The
+        # balance, the yearly comparison and the timeline all read this, so no
+        # two of them can treat the same loan differently.
         _sum_ts = float((orestar_info or {}).get("ts") or 0)
-        _our_loans_by_year = {}
-        if not _c_for_coh.empty and "year" in _c_for_coh.columns:
-            _lr = _c_for_coh[
-                _c_for_coh["sub_type"] == "Loan Received (Non-Exempt)"
-            ]
-            if not _lr.empty:
-                _our_loans_by_year = _lr.groupby("year")["amount"].sum().to_dict()
-        _their_years = _name_to_yearly.get(name, {})
-        for _yr, _ours_value in _our_loans_by_year.items():
-            _yr_s = str(int(_yr))
-            _ty = _their_years.get(_yr_s)
+        # (committee number, year) -> (principal we hold, principal counted)
+        _loan_cash: dict[tuple[str, int], tuple[float, float]] = {}
+        _loan_adjustments: dict[int, float] = defaultdict(float)
+        for (_fid, _yr), _ours in _held_loans(
+            _c_for_coh, "Loan Received (Non-Exempt)", _scope_fids,
+        ).items():
+            _ty = _own_statement(_fid, _yr)
             if (not _summary_cash_fields_match_year(
                     _ty,
-                    _digest_for_year(_yr_s),
+                    _digest_for_year(_yr),
                     _summary_pair_available,
-                ) or not _loan_fields_trustworthy(_ty, _sum_ts)):
-                _summary_treatment_pending_years.add(_yr_s)
+                ) or not _loan_fields_trustworthy(_ty, _sum_ts)
+                    or _ty.get("loans_received") is None):
+                _summary_treatment_pending_years.add(str(_yr))
                 continue
-            _theirs = _ty.get("loans_received")
-            if _theirs is None:
-                _summary_treatment_pending_years.add(_yr_s)
-                continue
-            try:
-                _ours = float(_ours_value)
-            except (TypeError, ValueError):
-                continue
-            _theirs = float(_theirs)
             # ORESTAR may report a loan in a year for which we hold no loan
             # row. That is evidence of a missing transaction, not permission to
             # synthesize undated cash. Normalize only principal represented by
             # held rows; exact remediation can add a genuinely missing row.
             if abs(_ours) <= 1e-9:
                 continue
-            _adj = round(_theirs - _ours, 2)
-            if abs(_adj) > 0.0:
-                yearly_nets[_yr_s] = round(yearly_nets[_yr_s] + _adj, 2)
+            _theirs = float(_ty["loans_received"])
+            _loan_cash[(_fid, _yr)] = (_ours, _theirs)
+            _loan_adjustments[_yr] += round(_theirs - _ours, 2)
+        for _yr, _adj in _loan_adjustments.items():
+            if round(_adj, 2):
+                yearly_nets[str(_yr)] = round(yearly_nets[str(_yr)] + _adj, 2)
 
         beginning_balances: dict[str, float] = {}
         cash_on_hand_source = "calculated"   # always — see the check below
@@ -3887,30 +3931,6 @@ def aggregate_filers(
         )
         _yearly_loans = _yearly_sums(_loans_recv)
 
-        # Per-year loan scaling, shared by the balance, the timeline and this
-        # comparison so all three treat loan principal identically.
-        _coh_loan_scale: dict[int, float] = {}
-        _their_yrs_cmp = _name_to_yearly.get(name, {})
-        for _y, _amt in (_yearly_loans or {}).items():
-            _ty = _their_yrs_cmp.get(str(int(_y)))
-            if (not _summary_cash_fields_match_year(
-                    _ty,
-                    _digest_for_year(_y),
-                    _summary_pair_available,
-                ) or _ty.get("loans_received") is None
-                    or not _loan_fields_trustworthy(_ty, _sum_ts)):
-                continue
-            _amt = float(_amt)
-            if abs(_amt) <= 1e-9:
-                continue
-            _coh_loan_scale[int(_y)] = float(_ty["loans_received"]) / _amt
-
-        def _loan_scale_for_year(_y):
-            try:
-                return _coh_loan_scale.get(int(_y), 1.0)
-            except (TypeError, ValueError):
-                return 1.0
-
         _yearly_or = _yearly_sums(_or_for_coh)
         _yearly_od = _yearly_sums(_od_for_coh)
 
@@ -3941,8 +3961,7 @@ def aggregate_filers(
                 # timeline and the Contributions card carry the adjusted figure,
                 # so the row below the card contradicted it.
                 our_c  = round(float(_yearly_orestar_c.get(yr_int, 0))
-                               - float(_yearly_loans.get(yr_int, 0))
-                               + float(_yearly_loans.get(yr_int, 0)) * _loan_scale_for_year(yr_int), 2)
+                               + _loan_adjustments.get(yr_int, 0.0), 2)
                 our_e  = round(float(_yearly_cash_exp.get(yr_int, 0)) + float(_yearly_inkind.get(yr_int, 0)), 2)
                 our_or = round(float(_yearly_or.get(yr_int, 0)), 2)
                 our_od = round(float(_yearly_od.get(yr_int, 0)), 2)
@@ -4400,35 +4419,13 @@ def aggregate_filers(
         # Scaled proportionally within the year, so a month keeps its share of
         # whatever ORESTAR reports for that year. Where ORESTAR reports nothing
         # (2006 for 65 committees) every month goes to zero, which is the point.
-        _loan_scale: dict[int, float] = {}
-        _nonexempt_loan_cash_treatment: dict[str, dict[str, float]] = {}
-        _their_years_tl = _name_to_yearly.get(name, {})
-        _ours_tl = {}
-        if not _c_for_coh.empty and "year" in _c_for_coh.columns:
-            _lr_tl = _c_for_coh[
-                _c_for_coh["sub_type"] == "Loan Received (Non-Exempt)"
-            ]
-            if not _lr_tl.empty:
-                _ours_tl = _lr_tl.groupby("year")["amount"].sum().to_dict()
-        for _y, _ours_amt in _ours_tl.items():
-            _ty = _their_years_tl.get(str(int(_y)))
-            if (not _summary_cash_fields_match_year(
-                    _ty,
-                    _digest_for_year(_y),
-                    _summary_pair_available,
-                ) or _ty.get("loans_received") is None
-                    or not _loan_fields_trustworthy(_ty, _sum_ts)):
-                continue
-            _ours_amt = float(_ours_amt)
-            if abs(_ours_amt) <= 1e-9:
-                continue
-            _reported_amt = float(_ty["loans_received"])
-            _loan_scale[int(_y)] = _reported_amt / _ours_amt
-            if round(_reported_amt - _ours_amt, 2):
-                _nonexempt_loan_cash_treatment[str(int(_y))] = {
-                    "transaction_total": round(_ours_amt, 2),
-                    "orestar_counted": round(_reported_amt, 2),
-                }
+        _nonexempt_loan_cash_treatment: dict[str, dict[str, float]] = {
+            str(_y): {
+                "transaction_total": round(_yearly_loans[_y], 2),
+                "orestar_counted": round(_yearly_loans[_y] + _adj, 2),
+            }
+            for _y, _adj in _loan_adjustments.items() if round(_adj, 2)
+        }
 
         # Allocate paired annual loan totals to their held transaction months
         # in whole cents. Rounding each proportional share independently
@@ -4436,8 +4433,12 @@ def aggregate_filers(
         # into one month can make a tiny positive receipt negative. Hamilton
         # (largest-remainder) apportionment is exact, deterministic and cannot
         # reverse a monthly sign when the source and annual total agree in sign.
-        _loan_allocated: dict[str, float] = {}
-        _loan_rounding_adjustments: dict[str, float] = {}
+        #
+        # Each committee number's year is apportioned over that number's own
+        # loan months, so one number's uncounted loan never moves the month of
+        # another's. Cents to add to each month's held principal:
+        _loan_month_cents: dict[str, int] = defaultdict(int)
+        _loan_rounding_adjustments: dict[str, float] = defaultdict(float)
         _cent = Decimal("0.01")
 
         def _money_cents(value) -> int:
@@ -4447,19 +4448,21 @@ def aggregate_filers(
                 ) * 100
             )
 
-        for _year_int, _scale in _loan_scale.items():
-            _year_key = str(_year_int)
-            _summary_row = _their_years_tl.get(_year_key) or {}
-            _target_cents = _money_cents(_summary_row["loans_received"])
-            _weights = []
-            for _month, _source_row in tl_df.iterrows():
-                if not str(_month).startswith(f"{_year_key}-"):
-                    continue
-                _weight_cents = _money_cents(
-                    _source_row.get("loans_received", 0)
-                )
+        _loan_months: dict[tuple[str, int], list[tuple[str, int]]] = defaultdict(list)
+        if _loan_cash:
+            for (_fid, _month), _amount in _loans_in.groupby(
+                [_filed_under(_loans_in, _scope_fids), _loans_in["month"]]
+            )["amount"].sum().items():
+                _weight_cents = _money_cents(_amount)
                 if _weight_cents:
-                    _weights.append((str(_month), _weight_cents))
+                    _loan_months[(str(_fid), int(str(_month)[:4]))].append(
+                        (str(_month), _weight_cents))
+
+        for (_fid, _year_int), (_held_amt, _reported_amt) in _loan_cash.items():
+            _year_key = str(_year_int)
+            _scale = _reported_amt / _held_amt
+            _target_cents = _money_cents(_reported_amt)
+            _weights = _loan_months[(_fid, _year_int)]
             _denominator = sum(weight for _, weight in _weights)
             if not _weights or not _denominator:
                 # No dated transaction basis means there is nowhere honest to
@@ -4497,24 +4500,14 @@ def aggregate_filers(
                     raise ValueError(
                         f"{name}: loan apportionment reverses sign in {_month}"
                     )
-                _allocated = _allocated_cents / 100
-                _loan_allocated[_month] = _allocated
+                _loan_month_cents[_month] += _allocated_cents - _weight_cents
                 _naively_rounded = round(
                     (_weight_cents / 100) * _scale, 2
                 )
-                _adjustment = round(_allocated - _naively_rounded, 2)
-                if _adjustment:
-                    _loan_rounding_adjustments[_month] = _adjustment
-
-        def _scaled_loans(month_key, raw):
-            _month_key = str(month_key)
-            if _month_key in _loan_allocated:
-                return _loan_allocated[_month_key]
-            try:
-                _y = int(_month_key[:4])
-            except (TypeError, ValueError):
-                return raw
-            return raw * _loan_scale.get(_y, 1.0)
+                _loan_rounding_adjustments[_month] = round(
+                    _loan_rounding_adjustments[_month]
+                    + _allocated_cents / 100 - _naively_rounded, 2,
+                )
 
         def _timeline_cash_net(month_key, row):
             try:
@@ -4528,10 +4521,7 @@ def aggregate_filers(
                 return 0.0
             return (
                 float(row.get("cash_balance_contributions", 0))
-                - float(row.get("loans_received", 0))
-                + _scaled_loans(
-                    month_key, float(row.get("loans_received", 0)),
-                )
+                + _loan_month_cents.get(str(month_key), 0) / 100
                 + float(row.get("cash_balance_other_receipts", 0))
                 + float(row.get("cash_balance_adjustments", 0))
                 - float(row.get("cash_balance_expenditures", 0))
@@ -4564,7 +4554,7 @@ def aggregate_filers(
                 "cash_balance_net": round(_timeline_cash_net(m, row), 2),
                 **({"cash_balance_rounding_adjustment":
                     _loan_rounding_adjustments[str(m)]}
-                   if str(m) in _loan_rounding_adjustments else {}),
+                   if _loan_rounding_adjustments.get(str(m)) else {}),
                 "count":               int(row.get("count", 0)),
             }
             for m, row in tl_df.iterrows()
