@@ -37,3 +37,7 @@ jobs:
 
       - name: Verify live database
         run: python scraper/db_admin.py verify
+
+      - name: Check that the database and the files hold the same transactions
+        timeout-minutes: 10
+        run: python scraper/verify_database_ids.py

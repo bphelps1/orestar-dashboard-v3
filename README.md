@@ -79,6 +79,7 @@ orestar-dashboard/
 │   ├── resolve_donors.py     # donor entity resolution (see Architecture)
 │   ├── supabase_sync.py      # COPY/upsert into Postgres, jsonb upserts, CSV upload
 │   ├── db_admin.py           # apply migrations / seed aggregates / verify
+│   ├── verify_database_ids.py  # check that the database and the files hold the same rows
 │   ├── build_district_geojson.py  # TIGER → simplified district GeoJSON
 │   └── entity_map.json       # manual name correction overrides
 ├── supabase/
@@ -202,6 +203,7 @@ Uncertain matches (80–95% fuzzy confidence) are published to `dashboard_cache(
 ## Data Notes & Limitations
 
 - **Coverage.** Contributions (1.9M), expenditures (971k), other receipts (149k), and other disbursements (17k) — including in-kind contributions, personal expenditure reimbursements, and items sold at fair market value. Records run from 2006 to present (a handful of earlier filings exist).
+- **Two copies of the transactions.** Committee totals are built from the published files; Explore and the donor rankings read the database. Each daily refresh ends by checking that both hold the same transactions, and fails if they don't. The *Pipeline State Check* workflow runs the same check on request. The top of `scraper/verify_database_ids.py` says what to do about a difference.
 - **Contributor type lives in `book_type`.** ORESTAR's transaction export leaves `contributor_type_label`, `party`, and `office` blank on every row — party and office are committee-level metadata, available in `filer_index`, not per transaction. Filter on `book_type` (Individual, Business Entity, Political Committee, Labor Organization, …).
 - **The API caps every response at 1,000 rows.** Anything needing a complete result set must paginate; the Explore download does this automatically and assembles the full CSV client-side.
 - **Donor entities are conservative by design.** A person and their own candidate committee are kept separate (linked, not merged), and merges require address or employer corroboration — so a donor's totals may under-count where ORESTAR's data is too thin to link variants safely. Unresolved pairs surface in the admin review queue rather than being merged on a guess.
